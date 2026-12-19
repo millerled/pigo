@@ -1,0 +1,961 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>PiGo 控制台</title>
+<style>
+  :root {
+    --glass-bg: rgba(16, 20, 30, 0.56);
+    --glass-card: rgba(255, 255, 255, 0.06);
+    --glass-card-user: rgba(99, 155, 255, 0.18);
+    --glass-border: rgba(255, 255, 255, 0.13);
+    --glass-border-strong: rgba(255, 255, 255, 0.22);
+    --text-primary: rgba(244, 247, 255, 0.95);
+    --text-secondary: rgba(196, 206, 228, 0.72);
+    --accent: #7aa8ff;
+    --accent-glow: rgba(122, 168, 255, 0.28);
+    --ok: #5eead4;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    width: 100%; height: 100%;
+    background: var(--glass-bg);
+    color: var(--text-primary);
+    font-family: "Segoe UI Variable", "Microsoft YaHei UI", system-ui, -apple-system, sans-serif;
+    font-size: 14px;
+    line-height: 1.55;
+    overflow: hidden;
+    -webkit-font-smoothing: antialiased;
+  }
+  .app {
+    display: flex;
+    flex-direction: column;
+    height: 100vh;
+    backdrop-filter: blur(22px) saturate(160%);
+    -webkit-backdrop-filter: blur(22px) saturate(160%);
+  }
+  .topbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 10px 14px;
+    border-bottom: 1px solid var(--glass-border);
+    background: rgba(255, 255, 255, 0.03);
+    user-select: none;
+  }
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-weight: 600;
+    letter-spacing: 0.2px;
+  }
+  .dot {
+    width: 8px; height: 8px; border-radius: 50%;
+    background: var(--ok);
+    box-shadow: 0 0 8px var(--ok);
+  }
+  .pill {
+    font-size: 11px;
+    padding: 2px 7px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.07);
+    border: 1px solid var(--glass-border);
+    color: var(--text-secondary);
+    font-weight: 400;
+  }
+  .controls {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  select, button {
+    background: rgba(255, 255, 255, 0.08);
+    color: var(--text-primary);
+    border: 1px solid var(--glass-border);
+    border-radius: 8px;
+    padding: 5px 9px;
+    font-size: 12px;
+    font-family: inherit;
+    outline: none;
+    cursor: pointer;
+    transition: background 0.15s, border-color 0.15s;
+  }
+  select:hover, button:hover {
+    background: rgba(255, 255, 255, 0.14);
+    border-color: var(--glass-border-strong);
+  }
+  select {
+    max-width: 185px;
+    text-overflow: ellipsis;
+  }
+  select option {
+    background: #181c26;
+    color: #eef2ff;
+  }
+  label.chk {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 11px;
+    color: var(--text-secondary);
+    cursor: pointer;
+    padding: 0 3px;
+  }
+  label.chk input { accent-color: var(--accent); cursor: pointer; }
+
+  .chat {
+    flex: 1;
+    overflow-y: auto;
+    padding: 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    scroll-behavior: smooth;
+  }
+  .chat::-webkit-scrollbar { width: 6px; }
+  .chat::-webkit-scrollbar-thumb {
+    background: rgba(255, 255, 255, 0.16);
+    border-radius: 3px;
+  }
+  .empty {
+    margin: auto;
+    text-align: center;
+    color: var(--text-secondary);
+    font-size: 13px;
+    max-width: 340px;
+  }
+  .divider {
+    align-self: center;
+    font-size: 11px;
+    color: var(--text-secondary);
+    padding: 3px 10px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.05);
+    border: 1px solid rgba(255, 255, 255, 0.09);
+    margin: 4px 0;
+    user-select: none;
+  }
+  .divider.compact {
+    color: #93c5fd;
+    background: rgba(99, 155, 255, 0.10);
+    border-color: rgba(122, 168, 255, 0.24);
+  }
+  .msg {
+    max-width: 88%;
+    padding: 9px 13px;
+    border-radius: 12px;
+    border: 1px solid var(--glass-border);
+    background: var(--glass-card);
+    word-break: break-word;
+    animation: fadeIn 0.15s ease-out;
+  }
+  .msg.user {
+    align-self: flex-end;
+    background: var(--glass-card-user);
+    border-color: rgba(122, 168, 255, 0.34);
+  }
+  .msg.assistant {
+    align-self: flex-start;
+  }
+  .msg .role {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 11px;
+    color: var(--text-secondary);
+    margin-bottom: 3px;
+  }
+  .ch-badge {
+    font-size: 10px;
+    padding: 0 5px;
+    border-radius: 4px;
+    background: rgba(255, 255, 255, 0.09);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    color: var(--text-secondary);
+  }
+  .reply-chip {
+    display: inline-block;
+    font-size: 11px;
+    color: #93c5fd;
+    background: rgba(99, 155, 255, 0.12);
+    border: 1px solid rgba(122, 168, 255, 0.25);
+    border-radius: 6px;
+    padding: 1px 7px;
+    margin-bottom: 5px;
+  }
+  .plan-card {
+    margin: 4px 0 8px;
+    padding: 8px 11px;
+    border-radius: 10px;
+    background: rgba(122, 168, 255, 0.08);
+    border: 1px solid rgba(122, 168, 255, 0.24);
+    font-size: 12.5px;
+  }
+  .plan-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-weight: 600;
+    color: #b7d0ff;
+    margin-bottom: 5px;
+  }
+  .plan-steps {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
+  .plan-step {
+    display: flex;
+    align-items: flex-start;
+    gap: 6px;
+    line-height: 1.4;
+  }
+  .plan-step.done { color: rgba(196, 206, 228, 0.62); }
+  .plan-step.active { color: #eef4ff; font-weight: 500; }
+  .plan-step.failed { color: #fca5a5; }
+  .plan-note {
+    margin-top: 6px;
+    padding-top: 5px;
+    border-top: 1px solid rgba(255, 255, 255, 0.09);
+    color: #a5c4ff;
+    font-size: 12px;
+  }
+  .updates-box {
+    margin: 2px 0 7px;
+    padding: 5px 9px;
+    border-left: 2px solid rgba(122, 168, 255, 0.35);
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    font-size: 12px;
+    color: var(--text-secondary);
+  }
+  .update-item { line-height: 1.4; }
+  .live-status {
+    font-size: 11.5px;
+    color: var(--text-secondary);
+    margin: 2px 0 6px;
+  }
+  .task-bar {
+    display: none;
+    flex-direction: column;
+    gap: 5px;
+    padding: 7px 14px;
+    border-bottom: 1px solid var(--glass-border);
+    background: rgba(122, 168, 255, 0.07);
+    max-height: 132px;
+    overflow-y: auto;
+  }
+  .task-bar.show { display: flex; }
+  .task-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 12px;
+    padding: 4px 8px;
+    border-radius: 8px;
+    background: rgba(255, 255, 255, 0.06);
+    border: 1px solid rgba(255, 255, 255, 0.10);
+  }
+  .task-meta {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    flex: 1;
+  }
+  .task-title { font-weight: 500; white-space: nowrap; }
+  .task-prog {
+    color: var(--text-secondary);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .task-cancel {
+    padding: 2px 8px;
+    font-size: 11px;
+    border-radius: 6px;
+    flex-shrink: 0;
+  }
+  .msg pre {
+    background: rgba(0, 0, 0, 0.32);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 8px;
+    padding: 8px 10px;
+    overflow-x: auto;
+    margin: 6px 0;
+    font-family: "Cascadia Code", Consolas, monospace;
+    font-size: 12.5px;
+  }
+  .msg code {
+    background: rgba(255, 255, 255, 0.1);
+    padding: 1px 5px;
+    border-radius: 4px;
+    font-family: "Cascadia Code", Consolas, monospace;
+    font-size: 12.5px;
+  }
+  .msg pre code { background: transparent; padding: 0; }
+  .msg p + p { margin-top: 6px; }
+  .msg ul { padding-left: 18px; margin: 4px 0; }
+  .msg table {
+    width: 100%;
+    border-collapse: collapse;
+    margin: 6px 0;
+    font-size: 12.5px;
+    background: rgba(0, 0, 0, 0.22);
+    border-radius: 8px;
+    overflow: hidden;
+  }
+  .msg th, .msg td {
+    padding: 5px 8px;
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    text-align: left;
+  }
+  .msg th {
+    background: rgba(255, 255, 255, 0.08);
+    font-weight: 600;
+  }
+  .msg img.chat-img {
+    max-width: 100%;
+    max-height: 360px;
+    border-radius: 8px;
+    margin: 6px 0;
+    border: 1px solid var(--glass-border);
+    display: block;
+  }
+
+  .composer-wrap {
+    padding: 10px 14px 12px;
+    border-top: 1px solid var(--glass-border);
+    background: rgba(255, 255, 255, 0.03);
+  }
+  .composer {
+    display: flex;
+    align-items: flex-end;
+    gap: 8px;
+    background: rgba(255, 255, 255, 0.07);
+    border: 1px solid var(--glass-border);
+    border-radius: 12px;
+    padding: 8px 10px;
+    transition: border-color 0.15s, box-shadow 0.15s;
+  }
+  .composer:focus-within {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 2px var(--accent-glow);
+  }
+  textarea {
+    flex: 1;
+    background: transparent;
+    border: none;
+    color: var(--text-primary);
+    font-family: inherit;
+    font-size: 13.5px;
+    line-height: 1.45;
+    resize: none;
+    outline: none;
+    max-height: 120px;
+    min-height: 22px;
+  }
+  textarea::placeholder { color: rgba(200, 210, 232, 0.45); }
+  .send-btn {
+    background: rgba(122, 168, 255, 0.25);
+    border-color: rgba(122, 168, 255, 0.45);
+    padding: 6px 13px;
+    font-weight: 500;
+  }
+  .send-btn:hover:not(:disabled) {
+    background: rgba(122, 168, 255, 0.42);
+  }
+  .send-btn:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+  .toast {
+    position: fixed;
+    top: 52px;
+    right: 14px;
+    background: rgba(20, 26, 38, 0.88);
+    border: 1px solid var(--glass-border-strong);
+    padding: 6px 11px;
+    border-radius: 8px;
+    font-size: 12px;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.2s;
+  }
+  .toast.show { opacity: 1; }
+  @keyframes fadeIn { from { opacity: 0; transform: translateY(3px); } to { opacity: 1; transform: none; } }
+</style>
+</head>
+<body>
+<div class="app">
+  <header class="topbar">
+    <div class="brand">
+      <span class="dot" title="网关在线"></span>
+      <span>PiGo</span>
+      <span class="pill" id="ctxPill" title="上下文水位 / 458k 上限">0k / 458k</span>
+      <span class="pill" id="ramPill">-- MB</span>
+      <span class="pill" id="taskPill" style="display:none;color:#93c5fd;border-color:rgba(122,168,255,0.35);" title="后台并行任务运行中">0 任务</span>
+    </div>
+    <div class="controls">
+      <select id="modelSelect" title="切换模型"></select>
+      <label class="chk" title="同时设为微信/飞书默认模型">
+        <input type="checkbox" id="syncGlobal" checked>
+        同步全局
+      </label>
+      <button id="compactBtn" title="沉淀记忆并压缩上下文">压缩</button>
+    </div>
+  </header>
+
+  <section class="task-bar" id="taskBar"></section>
+
+  <main class="chat" id="chat"></main>
+
+  <footer class="composer-wrap">
+    <div class="composer">
+      <textarea id="input" rows="1" placeholder="持续对话中...（支持 /status /cron /mcp，Enter 发送，Shift+Enter 换行）"></textarea>
+      <button class="send-btn" id="sendBtn">发送</button>
+    </div>
+  </footer>
+</div>
+<div class="toast" id="toast"></div>
+
+<script>
+const chatEl = document.getElementById('chat');
+const inputEl = document.getElementById('input');
+const sendBtn = document.getElementById('sendBtn');
+const modelSelect = document.getElementById('modelSelect');
+const syncGlobalEl = document.getElementById('syncGlobal');
+const ctxPill = document.getElementById('ctxPill');
+const ramPill = document.getElementById('ramPill');
+const taskPill = document.getElementById('taskPill');
+const taskBar = document.getElementById('taskBar');
+const compactBtn = document.getElementById('compactBtn');
+const toastEl = document.getElementById('toast');
+
+let compacting = false;
+let lastRenderedDate = '';
+
+function showToast(msg) {
+  toastEl.textContent = msg;
+  toastEl.classList.add('show');
+  setTimeout(() => toastEl.classList.remove('show'), 2400);
+}
+
+function escapeHtml(s) {
+  return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+function renderMarkdown(text) {
+  const blocks = [];
+  let src = text.replace(/```([\w-]*)\n([\s\S]*?)```/g, (_, lang, code) => {
+    const idx = blocks.length;
+    blocks.push(`<pre><code>${escapeHtml(code)}</code></pre>`);
+    return `@@BLOCK_${idx}@@`;
+  });
+
+  // Parse GFM pipe tables into glass <table> blocks
+  const lines = src.split('\n');
+  const outLines = [];
+  for (let i = 0; i < lines.length; i++) {
+    if (i + 1 < lines.length && lines[i].includes('|') && /^\s*\|?(?:\s*:?-{2,}:?\s*\|)+\s*:?-{2,}:?\s*\|?\s*$/.test(lines[i + 1])) {
+      const parseCells = l => l.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map(c => escapeHtml(c.trim()));
+      const headers = parseCells(lines[i]);
+      let tbl = '<table><thead><tr>' + headers.map(h => `<th>${h}</th>`).join('') + '</tr></thead><tbody>';
+      let j = i + 2;
+      while (j < lines.length && lines[j].trim() && lines[j].includes('|')) {
+        const row = parseCells(lines[j]);
+        tbl += '<tr>' + headers.map((_, c) => `<td>${row[c] || ''}</td>`).join('') + '</tr>';
+        j++;
+      }
+      tbl += '</tbody></table>';
+      const idx = blocks.length;
+      blocks.push(tbl);
+      outLines.push(`@@BLOCK_${idx}@@`);
+      i = j - 1;
+      continue;
+    }
+    outLines.push(lines[i]);
+  }
+  src = outLines.join('\n');
+
+  src = escapeHtml(src);
+  src = src.replace(/!\[([^\]]*)\]\(([^)]+)\)/g, (_, alt, u) => {
+    const idx = blocks.length;
+    const safeUrl = u.startsWith('/api/media') ? u : ('/api/media?path=' + encodeURIComponent(u));
+    blocks.push(`<img class="chat-img" src="${escapeHtml(safeUrl)}" alt="${escapeHtml(alt)}">`);
+    return `@@BLOCK_${idx}@@`;
+  });
+  src = src.replace(/`([^`\n]+)`/g, '<code>$1</code>');
+  src = src.replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>');
+  src = src.replace(/\n{2,}/g, '</p><p>');
+  src = '<p>' + src.replace(/\n/g, '<br>') + '</p>';
+  blocks.forEach((b, i) => { src = src.replace(`@@BLOCK_${i}@@`, b); });
+  return src;
+}
+
+function formatDateLabel(ts) {
+  if (!ts) return '';
+  const d = new Date(ts);
+  if (isNaN(d.getTime())) return '';
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+function formatTime(ts) {
+  if (!ts) return '';
+  const d = new Date(ts);
+  if (isNaN(d.getTime())) return '';
+  return d.toTimeString().slice(0, 5);
+}
+
+function channelLabel(ch) {
+  switch (ch) {
+    case 'weixin': return '微信';
+    case 'feishu': return '飞书';
+    case 'cron': return '定时';
+    case 'task': return '后台任务';
+    default: return '';
+  }
+}
+
+function maybeAddDateDivider(ts) {
+  const dateStr = formatDateLabel(ts);
+  if (dateStr && dateStr !== lastRenderedDate) {
+    lastRenderedDate = dateStr;
+    const div = document.createElement('div');
+    div.className = 'divider';
+    div.textContent = dateStr;
+    chatEl.appendChild(div);
+  }
+}
+
+function buildPlanCard(plan) {
+  const card = document.createElement('div');
+  card.className = 'plan-card';
+  const steps = plan.steps || [];
+  const doneCnt = steps.filter(s => s.status === 'done').length;
+
+  const hdr = document.createElement('div');
+  hdr.className = 'plan-header';
+  const titleSpan = document.createElement('span');
+  titleSpan.textContent = '📋 ' + (plan.title || '执行计划');
+  const cntSpan = document.createElement('span');
+  cntSpan.textContent = `${doneCnt}/${steps.length}`;
+  hdr.appendChild(titleSpan);
+  hdr.appendChild(cntSpan);
+  card.appendChild(hdr);
+
+  const list = document.createElement('div');
+  list.className = 'plan-steps';
+  for (const st of steps) {
+    const row = document.createElement('div');
+    row.className = 'plan-step' +
+      (st.status === 'done' ? ' done' : '') +
+      (st.status === 'in_progress' ? ' active' : '') +
+      (st.status === 'failed' ? ' failed' : '');
+    let icon = '⬜';
+    if (st.status === 'done') icon = '☑️';
+    else if (st.status === 'in_progress') icon = '🔄';
+    else if (st.status === 'skipped') icon = '⏭️';
+    else if (st.status === 'failed') icon = '❌';
+    row.textContent = `${icon} ${st.title}`;
+    list.appendChild(row);
+  }
+  card.appendChild(list);
+
+  if (plan.note) {
+    const note = document.createElement('div');
+    note.className = 'plan-note';
+    note.textContent = '👉 ' + plan.note;
+    card.appendChild(note);
+  }
+  return card;
+}
+
+function buildUpdatesBox(updates) {
+  const box = document.createElement('div');
+  box.className = 'updates-box';
+  for (const u of updates) {
+    const item = document.createElement('div');
+    item.className = 'update-item';
+    item.textContent = '💬 ' + u;
+    box.appendChild(item);
+  }
+  return box;
+}
+
+function appendMessageObj(m) {
+  const empty = chatEl.querySelector('.empty');
+  if (empty) empty.remove();
+
+  maybeAddDateDivider(m.ts || new Date().toISOString());
+
+  if (m.event_type === 'compaction') {
+    const div = document.createElement('div');
+    div.className = 'divider compact';
+    div.textContent = m.content || '✦ 上下文已自动压缩';
+    chatEl.appendChild(div);
+    chatEl.scrollTop = chatEl.scrollHeight;
+    return null;
+  }
+
+  const div = document.createElement('div');
+  div.className = 'msg ' + m.role;
+  const label = document.createElement('div');
+  label.className = 'role';
+  const nameSpan = document.createElement('span');
+  nameSpan.textContent = m.role === 'user' ? '你' : 'PiGo';
+  label.appendChild(nameSpan);
+
+  const chName = channelLabel(m.channel);
+  if (chName) {
+    const badge = document.createElement('span');
+    badge.className = 'ch-badge';
+    badge.textContent = chName;
+    label.appendChild(badge);
+  }
+  const tm = formatTime(m.ts);
+  if (tm) {
+    const tsSpan = document.createElement('span');
+    tsSpan.textContent = tm;
+    label.appendChild(tsSpan);
+  }
+
+  const body = document.createElement('div');
+  body.className = 'body';
+  body.innerHTML = renderMarkdown(m.content || '');
+  div.appendChild(label);
+  if (m.reply_to && m.role === 'assistant') {
+    const chip = document.createElement('div');
+    chip.className = 'reply-chip';
+    chip.textContent = '↩ 回复「' + m.reply_to + '」';
+    div.appendChild(chip);
+  }
+  if (m.plan && m.plan.steps && m.plan.steps.length > 0 && m.role === 'assistant') {
+    div.appendChild(buildPlanCard(m.plan));
+  }
+  if (m.updates && m.updates.length > 0 && m.role === 'assistant') {
+    div.appendChild(buildUpdatesBox(m.updates));
+  }
+  div.appendChild(body);
+  chatEl.appendChild(div);
+  chatEl.scrollTop = chatEl.scrollHeight;
+  return body;
+}
+
+function renderTasks(tasks) {
+  const running = (tasks || []).filter(t => t.status === 'running');
+  if (running.length === 0) {
+    taskPill.style.display = 'none';
+    taskBar.classList.remove('show');
+    taskBar.innerHTML = '';
+    return;
+  }
+  taskPill.style.display = '';
+  taskPill.textContent = `${running.length} 后台任务`;
+  taskBar.classList.add('show');
+  taskBar.innerHTML = '';
+  for (const t of running) {
+    const row = document.createElement('div');
+    row.className = 'task-row';
+    const meta = document.createElement('div');
+    meta.className = 'task-meta';
+    const title = document.createElement('span');
+    title.className = 'task-title';
+    let planTag = '';
+    if (t.plan && t.plan.steps && t.plan.steps.length > 0) {
+      const doneCnt = t.plan.steps.filter(s => s.status === 'done').length;
+      planTag = ` [${doneCnt}/${t.plan.steps.length}]`;
+    }
+    title.textContent = `#${t.id} ${t.title}${planTag} (${t.elapsed_sec || 0}s)`;
+    const prog = document.createElement('span');
+    prog.className = 'task-prog';
+    prog.textContent = t.progress || '执行中…';
+    meta.appendChild(title);
+    meta.appendChild(prog);
+
+    const btn = document.createElement('button');
+    btn.className = 'task-cancel';
+    btn.textContent = '取消';
+    btn.onclick = async () => {
+      btn.disabled = true;
+      await fetch('/api/tasks/cancel', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: t.id })
+      });
+      showToast(`已取消任务 #${t.id}`);
+    };
+    row.appendChild(meta);
+    row.appendChild(btn);
+    taskBar.appendChild(row);
+  }
+}
+
+function updateCtxPill(est, limit) {
+  const kEst = ((est || 0) / 1000).toFixed(1);
+  const kLim = Math.round((limit || 458000) / 1000);
+  ctxPill.textContent = `${kEst}k / ${kLim}k`;
+}
+
+function renderEmpty() {
+  lastRenderedDate = '';
+  chatEl.innerHTML = '<div class="empty">PiGo 持续陪伴控制台已就绪<br>桌面、微信、飞书共享同一条时间线<br>上下文上限 458k · 午夜静默 1h 自动整理</div>';
+}
+
+const GROUP_LABELS = {
+  auto: '⚡ 自动路由 (auto)',
+  group: '🎯 聚合分组 (group)',
+  workbuddy: '💼 WorkBuddy',
+  'workbuddy-ai': '💼 WorkBuddy',
+  xingchi: '✨ 星池 (xingchi)',
+  opendesign: '🎨 OpenDesign',
+  codex: '🧩 Codex',
+  antigravity: '🚀 Antigravity',
+  zcode: '⚡ ZCode',
+  qoder: '🔮 Qoder'
+};
+const GROUP_ORDER = ['auto', 'group', 'workbuddy', 'workbuddy-ai', 'xingchi', 'opendesign', 'codex', 'antigravity', 'zcode', 'qoder'];
+
+function renderGroupedModels(models, activeModel) {
+  const list = [...(models || [])];
+  if (activeModel && list.indexOf(activeModel) === -1) list.unshift(activeModel);
+
+  const buckets = {};
+  for (const spec of list) {
+    const clean = spec.replace(/^magpie\//, '');
+    const slash = clean.indexOf('/');
+    const grpKey = slash > 0 ? clean.slice(0, slash).toLowerCase() : 'other';
+    const shortName = slash > 0 ? clean.slice(slash + 1) : clean;
+    if (!buckets[grpKey]) buckets[grpKey] = [];
+    buckets[grpKey].push({ value: spec, label: shortName });
+  }
+
+  const keys = Object.keys(buckets).sort((a, b) => {
+    const ia = GROUP_ORDER.indexOf(a);
+    const ib = GROUP_ORDER.indexOf(b);
+    if (ia >= 0 && ib >= 0) return ia - ib;
+    if (ia >= 0) return -1;
+    if (ib >= 0) return 1;
+    return a.localeCompare(b);
+  });
+
+  modelSelect.innerHTML = '';
+  for (const k of keys) {
+    const og = document.createElement('optgroup');
+    og.label = GROUP_LABELS[k] || ('📦 ' + k);
+    for (const item of buckets[k]) {
+      const opt = document.createElement('option');
+      opt.value = item.value;
+      opt.textContent = item.label;
+      if (item.value === activeModel) opt.selected = true;
+      og.appendChild(opt);
+    }
+    modelSelect.appendChild(og);
+  }
+}
+
+async function refreshState() {
+  try {
+    const res = await fetch('/api/state');
+    if (!res.ok) return;
+    const st = await res.json();
+    ramPill.textContent = `${st.ram_alloc_mb.toFixed(1)} MB`;
+    updateCtxPill(st.estimated_tokens, st.context_limit_tokens);
+
+    renderGroupedModels(st.models, st.model);
+    renderTasks(st.tasks || []);
+
+    chatEl.innerHTML = '';
+    lastRenderedDate = '';
+    if (st.messages && st.messages.length > 0) {
+      st.messages.forEach(m => appendMessageObj(m));
+    } else {
+      renderEmpty();
+    }
+  } catch (e) {
+    ramPill.textContent = '离线';
+  }
+}
+
+modelSelect.addEventListener('change', async () => {
+  const model = modelSelect.value;
+  try {
+    const res = await fetch('/api/model', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ model, global: syncGlobalEl.checked })
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || '切换失败');
+    showToast(`已切换模型：${data.model.replace(/^magpie\//, '')}`);
+  } catch (e) {
+    showToast('切换失败: ' + e.message);
+  }
+});
+
+compactBtn.addEventListener('click', async () => {
+  if (compacting) return;
+  compacting = true;
+  showToast('正在沉淀记忆并压缩...');
+  try {
+    const res = await fetch('/api/session/compact', { method: 'POST' });
+    const data = await res.json();
+    showToast(data.message || '压缩完成');
+    refreshState();
+  } finally {
+    compacting = false;
+  }
+});
+
+async function sendMessage() {
+  const text = inputEl.value.trim();
+  if (!text) return;
+  inputEl.value = '';
+  inputEl.style.height = 'auto';
+  inputEl.focus();
+
+  appendMessageObj({ role: 'user', channel: 'webui', content: text, ts: new Date().toISOString() });
+  const assistantBody = appendMessageObj({ role: 'assistant', channel: 'webui', content: '思考中...', ts: new Date().toISOString() });
+  const msgCard = assistantBody.parentElement;
+  let acc = '';
+  let livePlan = null;
+  let liveUpdates = [];
+  let planCardEl = null;
+  let updatesBoxEl = null;
+  let liveStatusEl = null;
+
+  const syncPlanCard = (plan) => {
+    if (!plan || !plan.steps || plan.steps.length === 0) return;
+    const next = buildPlanCard(plan);
+    if (planCardEl && planCardEl.parentElement === msgCard) {
+      msgCard.replaceChild(next, planCardEl);
+    } else {
+      msgCard.insertBefore(next, updatesBoxEl || liveStatusEl || assistantBody);
+    }
+    planCardEl = next;
+  };
+  const syncUpdatesBox = (items) => {
+    if (!items || items.length === 0) return;
+    const next = buildUpdatesBox(items);
+    if (updatesBoxEl && updatesBoxEl.parentElement === msgCard) {
+      msgCard.replaceChild(next, updatesBoxEl);
+    } else {
+      msgCard.insertBefore(next, liveStatusEl || assistantBody);
+    }
+    updatesBoxEl = next;
+  };
+  const setLiveStatus = (txt) => {
+    if (!txt) {
+      if (liveStatusEl && liveStatusEl.parentElement === msgCard) {
+        liveStatusEl.remove();
+      }
+      liveStatusEl = null;
+      return;
+    }
+    if (!liveStatusEl) {
+      liveStatusEl = document.createElement('div');
+      liveStatusEl.className = 'live-status';
+      msgCard.insertBefore(liveStatusEl, assistantBody);
+    }
+    liveStatusEl.textContent = txt;
+  };
+
+  try {
+    const res = await fetch('/api/chat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text })
+    });
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buf = '';
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += decoder.decode(value, { stream: true });
+      const lines = buf.split('\n');
+      buf = lines.pop();
+      for (const line of lines) {
+        if (!line.startsWith('data: ')) continue;
+        const ev = JSON.parse(line.slice(6));
+        if (ev.type === 'plan' && ev.plan) {
+          livePlan = ev.plan;
+          syncPlanCard(livePlan);
+          chatEl.scrollTop = chatEl.scrollHeight;
+        } else if (ev.type === 'commentary' && ev.text) {
+          if (liveUpdates[liveUpdates.length - 1] !== ev.text) {
+            liveUpdates.push(ev.text);
+            syncUpdatesBox(liveUpdates);
+            chatEl.scrollTop = chatEl.scrollHeight;
+          }
+        } else if (ev.type === 'status' && ev.text) {
+          setLiveStatus(ev.text);
+          chatEl.scrollTop = chatEl.scrollHeight;
+        } else if (ev.type === 'delta') {
+          acc += ev.text;
+          assistantBody.innerHTML = renderMarkdown(acc);
+          chatEl.scrollTop = chatEl.scrollHeight;
+        } else if (ev.type === 'done') {
+          setLiveStatus('');
+          if (ev.plan) syncPlanCard(ev.plan);
+          if (ev.updates && ev.updates.length > 0) syncUpdatesBox(ev.updates);
+          assistantBody.innerHTML = renderMarkdown(ev.reply || acc || '（无输出）');
+          if (ev.estimated_tokens) updateCtxPill(ev.estimated_tokens, ev.context_limit_tokens);
+          chatEl.scrollTop = chatEl.scrollHeight;
+        } else if (ev.type === 'error') {
+          setLiveStatus('');
+          assistantBody.innerHTML = renderMarkdown('错误：' + ev.error);
+        }
+      }
+    }
+  } catch (e) {
+    setLiveStatus('');
+    assistantBody.innerHTML = renderMarkdown('请求失败：' + e.message);
+  }
+}
+
+function connectEvents() {
+  const es = new EventSource('/api/events');
+  es.onmessage = e => {
+    try {
+      const ev = JSON.parse(e.data);
+      if (ev.type === 'message' && ev.message) {
+        appendMessageObj(ev.message);
+      }
+      if (ev.type === 'tasks') {
+        renderTasks(ev.tasks || []);
+      }
+      if (ev.estimated_tokens) {
+        updateCtxPill(ev.estimated_tokens, 458000);
+      }
+    } catch (_) {}
+  };
+}
+
+sendBtn.addEventListener('click', sendMessage);
+inputEl.addEventListener('keydown', e => {
+  if (e.key === 'Enter' && !e.shiftKey) {
+    e.preventDefault();
+    sendMessage();
+  }
+});
+inputEl.addEventListener('input', () => {
+  inputEl.style.height = 'auto';
+  inputEl.style.height = Math.min(inputEl.scrollHeight, 120) + 'px';
+});
+
+refreshState();
+connectEvents();
+</script>
+</body>
+</html>

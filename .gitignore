@@ -1,0 +1,8 @@
+pigo.exe
+pigo.new.exe
+pigo.exe.bak
+pigo-ui.exe
+pigo-ui.new.exe
+*.log
+*.tmp
+.env
