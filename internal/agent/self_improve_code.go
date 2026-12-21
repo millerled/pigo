@@ -108,7 +108,7 @@ func (t *SelfImproveCodeTool) Execute(ctx context.Context, raw json.RawMessage) 
 	info, err := t.ag.taskMgr.Start(t.ag, StartTaskRequest{
 		Title:         "源码自改进 · " + truncateRunes(goal, 18),
 		Goal:          fullGoal,
-		MaxTurns:      28,
+		MaxTurns:      60,
 		Model:         codingModel,
 		OriginChannel: ch,
 		OriginChatID:  chatID,

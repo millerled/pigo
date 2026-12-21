@@ -786,7 +786,7 @@ func (a *Agent) runLoop(
 		maxTurns = maxTurnsCfg
 	}
 	if maxTurns <= 0 {
-		maxTurns = 30
+		maxTurns = 80
 	}
 	if limitTokens <= 0 {
 		limitTokens = 458000
@@ -806,32 +806,7 @@ func (a *Agent) runLoop(
 		if opts.systemExtra != "" {
 			sysPrompt += "\n\n" + opts.systemExtra
 		}
-		wireMsgs := make([]llm.WireMessage, 0, 1+len(viewHistory))
-		wireMsgs = append(wireMsgs, llm.WireMessage{
-			Role:    "system",
-			Content: sysPrompt,
-		})
-		// Enable multimodal image payloads only for the 2 most recent user messages with images.
-		imageInclude := make([]bool, len(viewHistory))
-		imgTurns := 0
-		for i := len(viewHistory) - 1; i >= 0 && imgTurns < 2; i-- {
-			if viewHistory[i].Role == "user" && len(viewHistory[i].ImagePaths) > 0 {
-				imageInclude[i] = true
-				imgTurns++
-			}
-		}
-		for i, m := range viewHistory {
-			wm := llm.WireMessage{
-				Role:       m.Role,
-				ToolCalls:  m.ToolCalls,
-				ToolCallID: m.ToolCallID,
-				Name:       m.Name,
-			}
-			if m.Content != "" || m.Role != "assistant" || len(m.ToolCalls) == 0 {
-				wm.Content = buildWireContent(m, imageInclude[i])
-			}
-			wireMsgs = append(wireMsgs, wm)
-		}
+		wireMsgs := buildWireMessages(sysPrompt, viewHistory)
 
 		resp, err := client.Chat(ctx, llm.ChatRequest{
 			Model:    modelName,
@@ -972,6 +947,14 @@ func (a *Agent) runLoop(
 				historyBatch[len(historyBatch)-1].Content += nudge
 			}
 		}
+		remaining := maxTurns - 1 - turn
+		if len(historyBatch) > 0 && maxTurns >= 3 {
+			if remaining == 3 && maxTurns >= 6 {
+				historyBatch[len(historyBatch)-1].Content += "\n\n[预算提醒] 仅剩 3 轮工具调用机会。请尽快收敛剩余验证，避免发散探索，准备汇总交付结果。"
+			} else if remaining == 1 {
+				historyBatch[len(historyBatch)-1].Content += "\n\n[预算提醒] 这是最后 1 轮工具调用机会！请只做最关键的收尾操作，或直接停止调用工具、立刻输出完整结论与已有结果。"
+			}
+		}
 		history = append(history, historyBatch...)
 
 		if opts.drainSteer != nil {
@@ -992,7 +975,122 @@ func (a *Agent) runLoop(
 	}
 
 	uSnap, pSnap := snapshotProg()
-	return "已达到最大工具调用轮数上限，请简化任务或使用 /compact 压缩上下文后继续。", produced, uSnap, pSnap, nil
+	if ctx.Err() != nil {
+		return "", produced, uSnap, pSnap, ctx.Err()
+	}
+
+	viewHistory := history
+	if a.estimateContextTokens(chatKey, channel, history) >= int(float64(limitTokens)*microRatio) {
+		viewHistory = session.MicroPrune(history, 6)
+	}
+	sysPrompt := a.buildSystemPrompt(channel)
+	if opts.systemExtra != "" {
+		sysPrompt += "\n\n" + opts.systemExtra
+	}
+	wrapMsgs := buildWireMessages(sysPrompt, viewHistory)
+	wrapMsgs = append(wrapMsgs, llm.WireMessage{
+		Role: "user",
+		Content: `[系统提示：已达到本轮最大工具调用上限，工具调用已暂停]
+请立刻基于上面已经获取的所有工具结果，直接向用户输出清晰的最终汇报（禁止再调用任何工具）：
+1. 直接给出已经查到的核心结论、数据、代码修改或产物路径；
+2. 简要列出已完成的部分以及尚未完成的剩余步骤（若有）；
+3. 如需继续推进，说明用户回复“继续”即可接续下一步。`,
+	})
+	wrapResp, wrapErr := client.Chat(ctx, llm.ChatRequest{
+		Model:    modelName,
+		Messages: wrapMsgs,
+		Tools:    nil,
+		Stream:   opts.onDelta != nil,
+		OnDelta:  opts.onDelta,
+	})
+	if wrapErr == nil && strings.TrimSpace(wrapResp.Content) != "" {
+		a.recordUsage(channel, pName, modelName, wrapResp.Usage, viewHistory, wrapResp.Content)
+		finalReply := strings.TrimSpace(wrapResp.Content) + fmt.Sprintf("\n\n> ⚠️ 已达到单轮工具调用上限（%d 轮），以上为基于已获取结果的自动汇总；回复「继续」可接着完成剩余部分。", maxTurns)
+		finalMsg := session.Message{
+			Role:      "assistant",
+			Channel:   channel,
+			Content:   finalReply,
+			Timestamp: time.Now(),
+		}
+		if opts.persistLive {
+			_ = a.store.AppendContextOnly(sessID, finalMsg)
+		}
+		a.store.TouchActivity(chatKey, finalMsg.Timestamp)
+		produced = append(produced, finalMsg)
+		return finalReply, produced, uSnap, pSnap, nil
+	}
+
+	var parts []string
+	if pSnap != nil {
+		if formatted := strings.TrimSpace(FormatPlanText(*pSnap)); formatted != "" {
+			parts = append(parts, formatted)
+		}
+	}
+	if len(uSnap) > 0 {
+		var bullets []string
+		for _, u := range uSnap {
+			if strings.TrimSpace(u) != "" {
+				bullets = append(bullets, "- "+strings.TrimSpace(u))
+			}
+		}
+		if len(bullets) > 0 {
+			parts = append(parts, "已记录阶段进展：\n"+strings.Join(bullets, "\n"))
+		}
+	}
+	progMu.Lock()
+	interim := strings.TrimSpace(turnInterimNote)
+	progMu.Unlock()
+	if interim != "" && (len(uSnap) == 0 || uSnap[len(uSnap)-1] != interim) {
+		parts = append(parts, "最近进展："+interim)
+	}
+	footer := fmt.Sprintf("⚠️ 已达到最大工具调用轮数上限（%d 轮），且自动汇总失败。以上为已记录的阶段进展；回复「继续」可接着执行。", maxTurns)
+	if len(parts) == 0 && wrapErr != nil {
+		footer = fmt.Sprintf("⚠️ 已达到最大工具调用轮数上限（%d 轮），且自动汇总失败（%v）；回复「继续」可接着执行。", maxTurns, wrapErr)
+	}
+	parts = append(parts, footer)
+	finalReply := strings.Join(parts, "\n\n")
+	finalMsg := session.Message{
+		Role:      "assistant",
+		Channel:   channel,
+		Content:   finalReply,
+		Timestamp: time.Now(),
+	}
+	if opts.persistLive {
+		_ = a.store.AppendContextOnly(sessID, finalMsg)
+	}
+	a.store.TouchActivity(chatKey, finalMsg.Timestamp)
+	produced = append(produced, finalMsg)
+	return finalReply, produced, uSnap, pSnap, nil
+}
+
+func buildWireMessages(sysPrompt string, viewHistory []session.Message) []llm.WireMessage {
+	wireMsgs := make([]llm.WireMessage, 0, 1+len(viewHistory))
+	wireMsgs = append(wireMsgs, llm.WireMessage{
+		Role:    "system",
+		Content: sysPrompt,
+	})
+	// Enable multimodal image payloads only for the 2 most recent user messages with images.
+	imageInclude := make([]bool, len(viewHistory))
+	imgTurns := 0
+	for i := len(viewHistory) - 1; i >= 0 && imgTurns < 2; i-- {
+		if viewHistory[i].Role == "user" && len(viewHistory[i].ImagePaths) > 0 {
+			imageInclude[i] = true
+			imgTurns++
+		}
+	}
+	for i, m := range viewHistory {
+		wm := llm.WireMessage{
+			Role:       m.Role,
+			ToolCalls:  m.ToolCalls,
+			ToolCallID: m.ToolCallID,
+			Name:       m.Name,
+		}
+		if m.Content != "" || m.Role != "assistant" || len(m.ToolCalls) == 0 {
+			wm.Content = buildWireContent(m, imageInclude[i])
+		}
+		wireMsgs = append(wireMsgs, wm)
+	}
+	return wireMsgs
 }
 
 func imageMIMEFromPath(p string) string {

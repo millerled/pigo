@@ -235,7 +235,7 @@ func DefaultConfig(homeDir string) *Config {
 		Model: ModelConfig{
 			Provider:              "magpie",
 			Default:               "auto/deepseek-v4.1-flash",
-			MaxTurns:              30,
+			MaxTurns:              80,
 			ContextLimitTokens:    458000,
 			MicroPruneRatio:       0.70,
 			CompactRatio:          0.85,
@@ -297,7 +297,7 @@ func (c *Config) applyDefaults(homeDir string) {
 	}
 	c.SourceDir = ExpandPath(c.SourceDir)
 	if c.Model.MaxTurns <= 0 {
-		c.Model.MaxTurns = 30
+		c.Model.MaxTurns = 80
 	}
 	if c.Model.ContextLimitTokens <= 0 {
 		c.Model.ContextLimitTokens = 458000

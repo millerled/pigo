@@ -23,7 +23,7 @@ func (t *SubagentTool) Parameters() map[string]any {
 		"type": "object",
 		"properties": map[string]any{
 			"task":      map[string]any{"type": "string", "description": "Clear task prompt for the subagent"},
-			"max_turns": map[string]any{"type": "integer", "description": "Optional max turns (default 12)"},
+			"max_turns": map[string]any{"type": "integer", "description": "Optional max turns (default 40)"},
 		},
 		"required": []string{"task"},
 	}
@@ -41,7 +41,7 @@ func (t *SubagentTool) Execute(ctx context.Context, raw json.RawMessage) (string
 		return "", fmt.Errorf("task must not be empty")
 	}
 	if args.MaxTurns <= 0 {
-		args.MaxTurns = 12
+		args.MaxTurns = 40
 	}
 
 	sessID := fmt.Sprintf("subagent_%d", time.Now().UnixNano())

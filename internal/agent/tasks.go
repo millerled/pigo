@@ -98,7 +98,7 @@ func NewTaskManager(homeDir string) *TaskManager {
 		storePath:     filepath.Join(homeDir, "tasks.json"),
 		tasks:         make(map[string]*managedTask),
 		maxConcurrent: 6,
-		taskTimeout:   15 * time.Minute,
+		taskTimeout:   30 * time.Minute,
 	}
 	m.load()
 	return m
@@ -321,7 +321,7 @@ func (m *TaskManager) Start(ag *Agent, req StartTaskRequest) (TaskInfo, error) {
 	}
 	maxTurns := req.MaxTurns
 	if maxTurns <= 0 {
-		maxTurns = 24
+		maxTurns = 80
 	}
 
 	m.mu.Lock()
@@ -657,7 +657,7 @@ func (t *TaskStartTool) Parameters() map[string]any {
 		"properties": map[string]any{
 			"title":     map[string]any{"type": "string", "description": "Short human-readable task title (2-12 words)"},
 			"goal":      map[string]any{"type": "string", "description": "Complete self-contained instructions and expected deliverable"},
-			"max_turns": map[string]any{"type": "integer", "description": "Optional max tool-loop turns (default 24)"},
+			"max_turns": map[string]any{"type": "integer", "description": "Optional max tool-loop turns (default 80)"},
 			"model":     map[string]any{"type": "string", "description": "Optional model override for this task"},
 		},
 		"required": []string{"title", "goal"},
