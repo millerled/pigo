@@ -8,9 +8,12 @@
 - **458k 三层自动压缩 + 午夜静默整理**：
   1. 70%（~320k tokens）：零 LLM 成本微剪枝旧工具输出；
   2. 85%（~389k tokens）或 458k 上限，以及 **00:00 后连续 1 小时无新对话**：自动执行记忆收割（提炼高价值事实写入 `personal_memory`）+ 结构化 5 段式摘要压缩，并在时间线插入压缩标记；
-- **桌面操控 (`computer_use`) + `acp-hub` + `Cron`**：自动接入本机 `cua-driver.exe mcp`（57 个桌面/浏览器操控工具，`proxy` 懒加载不爆上下文）与定时任务调度。
+- **桌面操控 (`computer_use`) + 原生按需浏览器 (`browser`) + `acp-hub` + `Cron`**：
+  - 内置纯 Go CDP 浏览器引擎（零新增依赖、零常驻内存、空闲自动回收），复用本地 Chrome/Edge/Playwright Chromium 与持久化配置目录 `~/.pigo/browser-profile`，支持 `@ref` 语义快照（含 Shadow DOM / 同源 iframe）、单轮 `batch` 动作、截图直发、可见窗口 `hand_off` 人机接管，以及可选 Ego Lite（`ego-browser`）桥接（`ego_run` / `ego_skill`）。
+  - 自动接入本机 `cua-driver.exe mcp`（桌面/浏览器操控工具，`proxy` 懒加载不爆上下文）与定时任务调度。
 - **跨端表格渲染 + 真实传图/生图**：
   - 飞书自动将 Markdown 表格渲染为原生 Card 2.0 `table` 组件；微信自动转为清爽移动端键值对卡片；桌面端渲染为毛玻璃表格。
+  - **原生多模态识图 (`inspect_image`)**：微信/飞书发图及富文本内嵌图直入当前模型多模态上下文；本地图片与浏览器截图可随时调用 `inspect_image` 分析（单图 ≤ 8 MiB、单轮 ≤ 16 MiB）。
   - `generate_image` + `send_media` 支持将图片/文件直发微信（iLink AES-128-ECB CDN 上传）、飞书及桌面时间线（另提供 `pigo send-file <weixin|feishu> <path> [caption]`）。
 - **Hermes 式自动学 Skill (`skill_manage`)**：支持在对话中说一两声即沉淀为 `~/.pigo/skills/<slug>/SKILL.md` 并热加载，复杂多步任务后台自动提炼可复用技能，超过 30 天未使用的自动技能在午夜归档防膨胀。
 - **安全自我改进**：支持热更新 `~/.pigo/AGENT.md` 与 `skills/`（零重启即时生效）；修改 Go 源码时通过 `self_rebuild` 自动跑 `go test` → 编译 → 冒烟校验 → 备份旧版并健康探活，失败自动回滚。

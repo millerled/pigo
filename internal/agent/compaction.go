@@ -110,6 +110,9 @@ func (a *Agent) runCompactionLocked(
 	if err != nil {
 		return nil, err
 	}
+	if strings.TrimSpace(summary) == "" {
+		return nil, fmt.Errorf("compaction summary was empty; keeping original history")
+	}
 
 	compacted, err := a.store.Compact(sessID, summary, keepRecent)
 	if err != nil {

@@ -54,6 +54,22 @@ func NewScheduler(storePath string, trigger TriggerFunc) *Scheduler {
 	}
 }
 
+func (s *Scheduler) SetTrigger(fn TriggerFunc) {
+	s.mu.Lock()
+	s.trigger = fn
+	s.mu.Unlock()
+}
+
+func (s *Scheduler) fire(job Job) {
+	s.mu.Lock()
+	fn := s.trigger
+	ctx := s.ctx
+	s.mu.Unlock()
+	if fn != nil && ctx != nil && ctx.Err() == nil {
+		fn(ctx, job)
+	}
+}
+
 func (s *Scheduler) Start(ctx context.Context) error {
 	s.ctx, s.cancel = context.WithCancel(ctx)
 	s.load()
@@ -126,7 +142,18 @@ func (s *Scheduler) AddJob(name, schedule, prompt, channel, chatID string) (stri
 		return "", err
 	}
 	s.jobs[job.ID] = job
-	_ = s.saveLocked()
+	if err := s.saveLocked(); err != nil {
+		if eid, ok := s.entryIDs[job.ID]; ok {
+			s.cron.Remove(eid)
+			delete(s.entryIDs, job.ID)
+		}
+		if t, ok := s.timers[job.ID]; ok {
+			t.Stop()
+			delete(s.timers, job.ID)
+		}
+		delete(s.jobs, job.ID)
+		return "", fmt.Errorf("persist cron job: %w", err)
+	}
 	return job.ID, nil
 }
 
@@ -141,24 +168,14 @@ func (s *Scheduler) armLocked(job Job) error {
 		}
 		j := job
 		s.timers[job.ID] = time.AfterFunc(delay, func() {
-			if s.ctx.Err() != nil {
-				return
-			}
-			if s.trigger != nil {
-				s.trigger(s.ctx, j)
-			}
+			s.fire(j)
 			_ = s.RemoveJob(j.ID)
 		})
 		return nil
 	}
 	j := job
 	eid, err := s.cron.AddFunc(job.Schedule, func() {
-		if s.ctx.Err() != nil {
-			return
-		}
-		if s.trigger != nil {
-			s.trigger(s.ctx, j)
-		}
+		s.fire(j)
 	})
 	if err != nil {
 		return err

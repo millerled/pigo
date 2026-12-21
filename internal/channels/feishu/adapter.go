@@ -276,6 +276,12 @@ func (a *Adapter) handleEvent(ctx context.Context, event *larkim.P2MessageReceiv
 	if err != nil {
 		reply = fmt.Sprintf("处理失败：%v", err)
 	}
+	if err == nil && strings.TrimSpace(reply) == "" {
+		if placeholderID != "" {
+			_ = a.patchCard(ctx, placeholderID, "↪ 已合并到当前处理中…")
+		}
+		return
+	}
 	if strings.TrimSpace(reply) == "" {
 		reply = "（无输出）"
 	}
@@ -302,8 +308,17 @@ func (a *Adapter) handleEvent(ctx context.Context, event *larkim.P2MessageReceiv
 				return
 			}
 		} else {
-			_ = a.patchCard(ctx, placeholderID, reply[:24000]+"\n\n...（消息过长，后续分段发送）")
-			_, _ = a.sendText(ctx, chatID, reply[24000:])
+			chunks := splitUTF8Chunks(reply, 20000)
+			if len(chunks) > 0 {
+				if err := a.patchCard(ctx, placeholderID, chunks[0]); err != nil {
+					log.Printf("[feishu] patchCard chunk 1 failed: %v", err)
+				}
+				for i, ch := range chunks[1:] {
+					if _, err := a.sendText(ctx, chatID, ch); err != nil {
+						log.Printf("[feishu] sendText chunk %d failed: %v", i+2, err)
+					}
+				}
+			}
 			return
 		}
 	}
@@ -403,9 +418,108 @@ func (a *Adapter) isDuplicate(msgID string) bool {
 
 var mentionRe = regexp.MustCompile(`@_user_\d+\s*`)
 
+func extractPostImageKeys(rawContent string, maxImages int) []string {
+	if maxImages <= 0 {
+		maxImages = 4
+	}
+	var parsed map[string]any
+	if err := json.Unmarshal([]byte(rawContent), &parsed); err != nil {
+		return nil
+	}
+	rows, ok := parsed["content"].([]any)
+	if !ok {
+		return nil
+	}
+	var keys []string
+	for _, row := range rows {
+		cols, ok := row.([]any)
+		if !ok {
+			continue
+		}
+		for _, cell := range cols {
+			cm, ok := cell.(map[string]any)
+			if !ok {
+				continue
+			}
+			if tag, _ := cm["tag"].(string); tag == "img" {
+				if ik, _ := cm["image_key"].(string); strings.TrimSpace(ik) != "" {
+					keys = append(keys, strings.TrimSpace(ik))
+					if len(keys) >= maxImages {
+						return keys
+					}
+				}
+			}
+		}
+	}
+	return keys
+}
+
+func splitUTF8Chunks(s string, maxBytes int) []string {
+	if s == "" {
+		return nil
+	}
+	if maxBytes <= 0 || len(s) <= maxBytes {
+		return []string{s}
+	}
+	var chunks []string
+	rest := s
+	for len(rest) > 0 {
+		if len(rest) <= maxBytes {
+			chunks = append(chunks, rest)
+			break
+		}
+		cut := maxBytes
+		// Prefer splitting on a newline in the second half of the window.
+		if nl := strings.LastIndexByte(rest[:cut], '\n'); nl >= maxBytes/2 {
+			cut = nl + 1
+		} else {
+			for cut > 0 && (rest[cut]&0xC0) == 0x80 {
+				cut--
+			}
+			if cut == 0 {
+				cut = len(rest)
+			}
+		}
+		chunks = append(chunks, rest[:cut])
+		rest = rest[cut:]
+	}
+	return chunks
+}
+
 func (a *Adapter) downloadFeishuMedia(ctx context.Context, msgID, msgType, rawContent string) (string, []string) {
-	if msgID == "" || (msgType != "image" && msgType != "file") {
+	if msgID == "" || (msgType != "image" && msgType != "file" && msgType != "post") {
 		return "", nil
+	}
+	if msgType == "post" {
+		keys := extractPostImageKeys(rawContent, 4)
+		if len(keys) == 0 {
+			return "", nil
+		}
+		homeDir, _ := os.UserHomeDir()
+		cacheDir := filepath.Join(homeDir, ".pigo", "cache", "feishu")
+		_ = os.MkdirAll(cacheDir, 0o755)
+		var notes, imgs []string
+		for _, fk := range keys {
+			resp, err := a.apiClient.Im.MessageResource.Get(ctx, larkim.NewGetMessageResourceReqBuilder().
+				MessageId(msgID).
+				FileKey(fk).
+				Type("image").
+				Build())
+			if err != nil || !resp.Success() {
+				continue
+			}
+			outPath := filepath.Join(cacheDir, fmt.Sprintf("fs_%d.png", time.Now().UnixNano()))
+			if err := resp.WriteFile(outPath); err != nil {
+				continue
+			}
+			var size int64
+			if st, err := os.Stat(outPath); err == nil {
+				size = st.Size()
+			}
+			notes = append(notes, fmt.Sprintf("[用户发送了图片，已保存到 %s (%d bytes)]", outPath, size))
+			imgs = append(imgs, outPath)
+		}
+		return strings.Join(notes, "\n"), imgs
 	}
 	var parsed map[string]any
 	if err := json.Unmarshal([]byte(rawContent), &parsed); err != nil {

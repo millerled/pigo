@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/millerled/pigo/internal/agent"
+	"github.com/millerled/pigo/internal/browser"
 	"github.com/millerled/pigo/internal/channels/feishu"
 	"github.com/millerled/pigo/internal/channels/weixin"
 	"github.com/millerled/pigo/internal/config"
@@ -87,13 +88,14 @@ Usage:
 }
 
 type runtimeStack struct {
-	cfg       *config.Config
-	store     *session.Store
-	registry  *tools.Registry
-	memLoader *memory.Loader
-	mcpMgr    *mcp.Manager
-	cronSched *cron.Scheduler
-	ag        *agent.Agent
+	cfg        *config.Config
+	store      *session.Store
+	registry   *tools.Registry
+	memLoader  *memory.Loader
+	mcpMgr     *mcp.Manager
+	cronSched  *cron.Scheduler
+	browserMgr *browser.Manager
+	ag         *agent.Agent
 }
 
 func initStack(ctx context.Context, homeDir string, withCron bool) (*runtimeStack, error) {
@@ -132,6 +134,11 @@ func initStack(ctx context.Context, homeDir string, withCron bool) (*runtimeStac
 	reg.Register(tools.NewWebFetchTool())
 	reg.Register(tools.NewWebSearchTool(cfg.Tools.TavilyAPIKey, cfg.Tools.BraveAPIKey))
 	reg.Register(tools.NewNetworkProxyTool())
+	var browserMgr *browser.Manager
+	if cfg.Browser.IsEnabled() {
+		browserMgr = browser.NewManager(cfg.Browser, tools.ResolveBrowserProxy)
+		reg.Register(tools.NewBrowserTool(browserMgr))
+	}
 	reg.Register(&tools.GenerateImageTool{Cfg: cfg, HomeDir: cfg.HomeDir})
 	reg.Register(&tools.SelfRebuildTool{
 		SourceDir: cfg.SourceDir,
@@ -171,13 +178,14 @@ func initStack(ctx context.Context, homeDir string, withCron bool) (*runtimeStac
 		})
 	}
 	return &runtimeStack{
-		cfg:       cfg,
-		store:     store,
-		registry:  reg,
-		memLoader: memLoader,
-		mcpMgr:    mcpMgr,
-		cronSched: sched,
-		ag:        ag,
+		cfg:        cfg,
+		store:      store,
+		registry:   reg,
+		memLoader:  memLoader,
+		mcpMgr:     mcpMgr,
+		cronSched:  sched,
+		browserMgr: browserMgr,
+		ag:         ag,
 	}, nil
 }
 
@@ -202,6 +210,9 @@ func runGateway(homeDir string, args []string) {
 		log.Fatalf("init failed: %v", err)
 	}
 	defer st.mcpMgr.Close()
+	if st.browserMgr != nil {
+		defer st.browserMgr.Close()
+	}
 
 	var wxAdapter *weixin.Adapter
 	var fsAdapter *feishu.Adapter
@@ -229,9 +240,9 @@ func runGateway(homeDir string, args []string) {
 		fs:  fsAdapter,
 	})
 
-	// Wire cron delivery to channels
+	// Reuse the single cron scheduler instance created in initStack so /cron, /status, and WebUI stay consistent.
 	if st.cronSched != nil {
-		st.cronSched = cron.NewScheduler(st.cfg.Cron.StorePath, func(jctx context.Context, job cron.Job) {
+		st.cronSched.SetTrigger(func(jctx context.Context, job cron.Job) {
 			log.Printf("[cron] firing job %s (%s)", job.ID, job.Name)
 			reply, err := st.ag.HandleMessage(jctx, agent.IncomingMessage{
 				Channel: "cron",
@@ -249,19 +260,20 @@ func runGateway(homeDir string, args []string) {
 			switch job.Channel {
 			case "weixin":
 				if wxAdapter != nil && job.ChatID != "" {
-					_ = wxAdapter.SendTo(jctx, job.ChatID, reply)
+					if err := wxAdapter.SendTo(jctx, job.ChatID, reply); err != nil {
+						log.Printf("[cron:%s] weixin delivery failed: %v", job.Name, err)
+					}
 				}
 			case "feishu":
 				if fsAdapter != nil && job.ChatID != "" {
-					_ = fsAdapter.SendTo(jctx, job.ChatID, reply)
+					if err := fsAdapter.SendTo(jctx, job.ChatID, reply); err != nil {
+						log.Printf("[cron:%s] feishu delivery failed: %v", job.Name, err)
+					}
 				}
 			default:
 				log.Printf("[cron:%s] %s", job.Name, reply)
 			}
 		})
-		st.registry.Register(&tools.CronAddTool{Manager: st.cronSched})
-		st.registry.Register(&tools.CronListTool{Manager: st.cronSched})
-		st.registry.Register(&tools.CronRemoveTool{Manager: st.cronSched})
 		if err := st.cronSched.Start(ctx); err != nil {
 			log.Printf("[cron] start error: %v", err)
 		}
@@ -374,6 +386,9 @@ func runChat(homeDir string, args []string) {
 		log.Fatalf("init failed: %v", err)
 	}
 	defer st.mcpMgr.Close()
+	if st.browserMgr != nil {
+		defer st.browserMgr.Close()
+	}
 	if st.cronSched != nil {
 		_ = st.cronSched.Start(ctx)
 		defer st.cronSched.Stop()
@@ -565,8 +580,10 @@ func (r *gatewayDeliveryRouter) SendText(ctx context.Context, channel, chatID, t
 			return fmt.Errorf("feishu target chat_id missing")
 		}
 		return r.fs.SendTo(ctx, chatID, text)
-	default:
+	case "", "webui", "desktop", "cli":
 		return nil
+	default:
+		return fmt.Errorf("unknown delivery channel %q", channel)
 	}
 }
 
@@ -616,9 +633,11 @@ func (r *gatewayMediaRouter) SendMedia(ctx context.Context, channel, chatID, fil
 		}
 		r.ag.AppendMediaTimeline("feishu", filePath, caption)
 		return fmt.Sprintf("Sent %s to Feishu (%s)", filepath.Base(filePath), chatID), nil
-	default:
+	case "", "webui", "desktop":
 		r.ag.AppendMediaTimeline("webui", filePath, caption)
 		return fmt.Sprintf("Displayed %s in Desktop console", filepath.Base(filePath)), nil
+	default:
+		return "", fmt.Errorf("unknown media channel %q", channel)
 	}
 }
 
@@ -874,6 +893,22 @@ func runDoctor(homeDir string) {
 	// 2. Skills
 	sk := skills.Discover(cfg.Skills.Dirs)
 	fmt.Printf("[OK] Skills discovered: %d\n", len(sk))
+
+	// 2.5 Native Browser (zero idle RAM, lazy on-demand)
+	if cfg.Browser.IsEnabled() {
+		bExe, bKind := browser.DiscoverExecutable(cfg.Browser.ExecutablePath)
+		egoPath := browser.DiscoverEgoBrowser()
+		if bExe != "" {
+			fmt.Printf("[OK] Browser native CDP (%s): %s (profile=%s)\n", bKind, bExe, cfg.Browser.ProfileDir)
+		} else {
+			fmt.Printf("[WARN] Browser native CDP: no Chromium/Chrome/Edge found\n")
+		}
+		if egoPath != "" {
+			fmt.Printf("[OK] Browser Ego Lite CLI: %s\n", egoPath)
+		} else {
+			fmt.Printf("[INFO] Browser Ego Lite CLI: not installed (optional; native CDP ready)\n")
+		}
+	}
 
 	// 3. MCP
 	mcpMgr := mcp.NewManager()

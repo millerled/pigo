@@ -31,6 +31,7 @@ var toolProgressLabels = map[string]string{
 	"web_search":     "联网搜索",
 	"web_fetch":      "抓取网页",
 	"generate_image": "生成图片",
+	"inspect_image":  "识图分析",
 	"send_media":     "发送文件",
 	"cron_add":       "设置定时任务",
 	"cron_list":      "查看定时任务",
@@ -48,6 +49,7 @@ var toolProgressLabels = map[string]string{
 	"self_improve_code": "委派强编码模型改进源码",
 	"skill_search":      "检索技能库",
 	"network_proxy":     "检测/使用代理",
+	"browser":           "操控浏览器",
 	"update_plan":       "更新任务计划",
 }
 
@@ -95,7 +97,7 @@ func safeToolTargetHint(name, rawArgs string) string {
 		return strings.TrimSpace(v)
 	}
 	switch name {
-	case "read_file", "write_file", "edit_file", "list_dir":
+	case "read_file", "write_file", "edit_file", "list_dir", "inspect_image":
 		p := str("path")
 		if p == "" {
 			return ""
@@ -138,6 +140,21 @@ func safeToolTargetHint(name, rawArgs string) string {
 			return ""
 		}
 		return truncateRunes(redactProgressText(n), 20)
+	case "browser":
+		act := str("action")
+		u := str("url")
+		if u != "" {
+			if parsed, err := url.Parse(u); err == nil && parsed.Host != "" {
+				if act != "" {
+					return truncateRunes(act+":"+parsed.Host, 28)
+				}
+				return truncateRunes(parsed.Host, 24)
+			}
+		}
+		if act != "" {
+			return truncateRunes(act, 18)
+		}
+		return ""
 	case "mcp_call_tool":
 		srv := str("server")
 		tl := str("tool")

@@ -318,7 +318,11 @@ func (m *Manager) CallTool(ctx context.Context, serverName, toolName string, arg
 	if err != nil {
 		return "", err
 	}
-	return formatCallResult(res), nil
+	formatted := formatCallResult(res)
+	if res != nil && res.IsError {
+		return formatted, fmt.Errorf("mcp tool %s/%s error: %s", serverName, toolName, formatted)
+	}
+	return formatted, nil
 }
 
 func (m *Manager) Close() {

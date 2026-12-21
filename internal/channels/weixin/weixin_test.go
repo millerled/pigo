@@ -196,3 +196,52 @@ func TestBurstCoalescingAndStopBypass(t *testing.T) {
 	default:
 	}
 }
+
+func TestRepeatedCommandsWithDistinctMessageIDsNotSwallowed(t *testing.T) {
+	ch := make(chan string, 4)
+	ad := NewAdapter(config.WeixinConfig{
+		AllowFrom: []string{"u1"},
+		DMPolicy:  "allowlist",
+	}, t.TempDir(), nil)
+	ad.onDispatch = func(ctx context.Context, senderID, text, mediaNote, ctxTok string) {
+		ch <- text
+	}
+
+	makeMsg := func(id, text string) map[string]any {
+		return map[string]any{
+			"message_id":   id,
+			"from_user_id": "u1",
+			"item_list": []any{
+				map[string]any{"type": ItemText, "text_item": map[string]any{"text": text}},
+			},
+		}
+	}
+
+	ad.handleInbound(context.Background(), makeMsg("m1", "stop"))
+	ad.handleInbound(context.Background(), makeMsg("m2", "stop"))
+	// Duplicate delivery of m2 must be ignored.
+	ad.handleInbound(context.Background(), makeMsg("m2", "stop"))
+
+	for i := 0; i < 2; i++ {
+		select {
+		case got := <-ch:
+			if got != "stop" {
+				t.Fatalf("expected stop, got %q", got)
+			}
+		case <-time.After(300 * time.Millisecond):
+			t.Fatalf("expected stop #%d to be dispatched", i+1)
+		}
+	}
+	time.Sleep(50 * time.Millisecond)
+	select {
+	case extra := <-ch:
+		t.Fatalf("duplicate message_id m2 should have been skipped, got %q", extra)
+	default:
+	}
+
+	// Fail-closed allowlist check when policy is not "open" and allow_from is empty.
+	closedAd := NewAdapter(config.WeixinConfig{DMPolicy: "allowlist"}, t.TempDir(), nil)
+	if closedAd.isAllowed("stranger") {
+		t.Fatalf("expected empty allowlist with allowlist policy to reject sender")
+	}
+}

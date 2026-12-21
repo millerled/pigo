@@ -52,6 +52,6 @@ func (t *SubagentTool) Execute(ctx context.Context, raw json.RawMessage) (string
 			Timestamp: time.Now(),
 		},
 	}
-	reply, _, _, _, err := t.parent.runLoop(ctx, "subagent", sessID, "subagent", "subagent", history, args.MaxTurns, loopOptions{persistLive: true})
+	reply, _, _, _, _, err := t.parent.runLoop(ctx, "subagent", sessID, "subagent", "subagent", history, args.MaxTurns, loopOptions{persistLive: true})
 	return reply, err
 }

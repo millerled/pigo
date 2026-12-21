@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -56,16 +57,22 @@ type activeTurn struct {
 	Overlapped bool
 }
 
+type steerItem struct {
+	Text       string
+	ImagePaths []string
+}
+
 type fgState struct {
 	mu         sync.Mutex
 	running    bool
 	turnID     string
 	channel    string
+	chatID     string
 	preview    string
 	progress   string
 	startedAt  time.Time
 	cancel     context.CancelFunc
-	steerInbox []string
+	steerInbox []steerItem
 }
 
 type loopOptions struct {
@@ -76,8 +83,32 @@ type loopOptions struct {
 	onDelta         func(string)
 	onProgress      func(string)
 	onProgressEvent func(ProgressEvent)
-	drainSteer      func() []string
-	tryFinish       func() []string
+	drainSteer      func() []steerItem
+	tryFinish       func() []steerItem
+}
+
+func buildSteerMessage(channel string, items []steerItem) session.Message {
+	var texts []string
+	var imgs []string
+	for _, it := range items {
+		if s := strings.TrimSpace(it.Text); s != "" {
+			texts = append(texts, s)
+		}
+		if len(it.ImagePaths) > 0 {
+			imgs = append(imgs, it.ImagePaths...)
+		}
+	}
+	content := "[用户中途补充/纠偏]"
+	if len(texts) > 0 {
+		content += "\n" + strings.Join(texts, "\n")
+	}
+	return session.Message{
+		Role:       "user",
+		Channel:    channel,
+		Content:    content,
+		ImagePaths: imgs,
+		Timestamp:  time.Now(),
+	}
 }
 
 type Agent struct {
@@ -146,6 +177,7 @@ func New(
 	registry.Register(&TaskSteerTool{ag: a})
 	registry.Register(&SelfImproveCodeTool{ag: a})
 	registry.Register(&SkillSearchTool{ag: a})
+	registry.Register(&InspectImageTool{ag: a})
 	return a
 }
 
@@ -350,22 +382,49 @@ func (a *Agent) onBackgroundTaskFinished(info TaskInfo, labeledMsg string) {
 	summaryBody = truncateRunes(summaryBody, 2500)
 
 	now := time.Now()
+	var deliveryErr error
+	a.mu.RLock()
+	router := a.deliveryRouter
+	a.mu.RUnlock()
+	if router != nil && (info.OriginChannel == "weixin" || info.OriginChannel == "feishu") {
+		sendCtx, cancel := context.WithTimeout(a.getRuntimeCtx(), 25*time.Second)
+		deliveryErr = router.SendText(sendCtx, info.OriginChannel, info.OriginChatID, labeledMsg)
+		cancel()
+		if deliveryErr != nil {
+			log.Printf("[tasks] delivery failed for #%s (%s): %v", info.ID, info.OriginChannel, deliveryErr)
+		}
+	}
+
 	lk := a.store.ChatLock(chatKey)
 	lk.Lock()
 	sessID := a.store.ActiveSessionID(chatKey)
+	outcomeWord := "已完成"
+	if info.Status == "failed" {
+		outcomeWord = "执行失败"
+	} else if info.Status == "max_turns" {
+		outcomeWord = "已达轮数上限并汇总"
+	}
+	var sysNote, assistantNote string
+	if deliveryErr != nil {
+		sysNote = fmt.Sprintf("[系统回执 · 后台任务 #%s「%s」%s，但推送至 %s 失败（%v），结果已保存在本地]\n%s", info.ID, info.Title, outcomeWord, info.OriginChannel, deliveryErr, summaryBody)
+		assistantNote = fmt.Sprintf("已记录后台任务 #%s「%s」的结果（%s），但推送至 %s 失败。", info.ID, info.Title, outcomeWord, info.OriginChannel)
+	} else {
+		sysNote = fmt.Sprintf("[系统回执 · 后台任务 #%s「%s」%s并推送至 %s]\n%s", info.ID, info.Title, outcomeWord, info.OriginChannel, summaryBody)
+		assistantNote = fmt.Sprintf("已记录后台任务 #%s「%s」的结果并同步给用户。", info.ID, info.Title)
+	}
 	ctxPair := []session.Message{
 		{
 			Role:      "user",
 			Channel:   "task",
 			TaskID:    info.ID,
-			Content:   fmt.Sprintf("[系统回执 · 后台任务 #%s「%s」已完成并推送至 %s]\n%s", info.ID, info.Title, info.OriginChannel, summaryBody),
+			Content:   sysNote,
 			Timestamp: now,
 		},
 		{
 			Role:      "assistant",
 			Channel:   "task",
 			TaskID:    info.ID,
-			Content:   fmt.Sprintf("已记录后台任务 #%s「%s」的结果并同步给用户。", info.ID, info.Title),
+			Content:   assistantNote,
 			Timestamp: now.Add(time.Millisecond),
 		},
 	}
@@ -379,21 +438,15 @@ func (a *Agent) onBackgroundTaskFinished(info TaskInfo, labeledMsg string) {
 		Content:   labeledMsg,
 		Timestamp: now,
 	}
+	if deliveryErr != nil {
+		tlMsg.Content += fmt.Sprintf("\n\n（⚠️ 推送至 %s 失败：%v）", info.OriginChannel, deliveryErr)
+	}
 	_ = a.store.AppendTimelineOnly(sessID, tlMsg)
 	a.store.TouchActivity(chatKey, now)
 	lk.Unlock()
 
 	a.broadcast(UIEvent{Type: "message", Message: tlMsg})
 	a.broadcast(UIEvent{Type: "tasks", Tasks: a.ListTasks()})
-
-	a.mu.RLock()
-	router := a.deliveryRouter
-	a.mu.RUnlock()
-	if router != nil && (info.OriginChannel == "weixin" || info.OriginChannel == "feishu") {
-		sendCtx, cancel := context.WithTimeout(a.getRuntimeCtx(), 25*time.Second)
-		_ = router.SendText(sendCtx, info.OriginChannel, info.OriginChatID, labeledMsg)
-		cancel()
-	}
 }
 
 func (a *Agent) Subscribe() chan UIEvent {
@@ -500,7 +553,8 @@ func (a *Agent) HandleMessage(ctx context.Context, msg IncomingMessage) (string,
 	fg := a.getFGState(chatKey)
 	fg.mu.Lock()
 	if fg.running {
-		if isImmediateStopCommand(text) {
+		sameSource := msg.Channel == fg.channel && (fg.chatID == "" || msg.ChatID == fg.chatID)
+		if isImmediateStopCommand(text) && sameSource {
 			cancelFn := fg.cancel
 			fg.mu.Unlock()
 			if cancelFn != nil {
@@ -508,8 +562,11 @@ func (a *Agent) HandleMessage(ctx context.Context, msg IncomingMessage) (string,
 			}
 			return "已停止当前操作，说吧，接下来怎么处理？", nil
 		}
-		if msg.Channel == fg.channel && msg.Channel != "cron" {
-			fg.steerInbox = append(fg.steerInbox, text)
+		if sameSource && msg.Channel != "cron" {
+			fg.steerInbox = append(fg.steerInbox, steerItem{
+				Text:       text,
+				ImagePaths: append([]string(nil), msg.ImagePaths...),
+			})
 			fg.mu.Unlock()
 			steerMsg := session.Message{
 				Role:       "user",
@@ -547,7 +604,7 @@ func (a *Agent) HandleMessage(ctx context.Context, msg IncomingMessage) (string,
 		limitTokens = 458000
 	}
 	compactAt := int(float64(limitTokens) * a.cfg.Model.CompactRatio)
-	if (estTokens >= compactAt || session.TotalChars(history) > a.cfg.Model.CompactThresholdChars*3) && len(history) > a.cfg.Model.KeepRecentMessages {
+	if estTokens >= compactAt && len(history) > a.cfg.Model.KeepRecentMessages {
 		if compacted, err := a.runCompactionLocked(ctx, chatKey, sessID, history, fmt.Sprintf("上下文接近 %dk 上限", limitTokens/1000), a.cfg.Model.KeepRecentMessages); err == nil {
 			history = compacted
 		}
@@ -574,6 +631,7 @@ func (a *Agent) HandleMessage(ctx context.Context, msg IncomingMessage) (string,
 	fg.running = true
 	fg.turnID = turnID
 	fg.channel = msg.Channel
+	fg.chatID = msg.ChatID
 	fg.preview = preview
 	fg.progress = ""
 	fg.startedAt = time.Now()
@@ -584,6 +642,7 @@ func (a *Agent) HandleMessage(ctx context.Context, msg IncomingMessage) (string,
 	defer func() {
 		fg.mu.Lock()
 		fg.running = false
+		fg.chatID = ""
 		fg.cancel = nil
 		fg.steerInbox = nil
 		fg.mu.Unlock()
@@ -591,25 +650,26 @@ func (a *Agent) HandleMessage(ctx context.Context, msg IncomingMessage) (string,
 		a.unregisterActiveTurn(turnID)
 	}()
 
-	drainSteer := func() []string {
+	drainSteer := func() []steerItem {
 		fg.mu.Lock()
 		defer fg.mu.Unlock()
 		if len(fg.steerInbox) == 0 {
 			return nil
 		}
-		out := append([]string(nil), fg.steerInbox...)
+		out := append([]steerItem(nil), fg.steerInbox...)
 		fg.steerInbox = nil
 		return out
 	}
-	tryFinish := func() []string {
+	tryFinish := func() []steerItem {
 		fg.mu.Lock()
 		defer fg.mu.Unlock()
 		if len(fg.steerInbox) > 0 {
-			out := append([]string(nil), fg.steerInbox...)
+			out := append([]steerItem(nil), fg.steerInbox...)
 			fg.steerInbox = nil
 			return out
 		}
 		fg.running = false
+		fg.chatID = ""
 		fg.cancel = nil
 		return nil
 	}
@@ -630,7 +690,7 @@ func (a *Agent) HandleMessage(ctx context.Context, msg IncomingMessage) (string,
 			msg.OnProgressEvent(ev)
 		}
 	}
-	reply, produced, updates, latestPlan, err := a.runLoop(turnCtx, chatKey, sessID, msg.Channel, msg.ChatID, snapHistory, a.cfg.Model.MaxTurns, loopOptions{
+	reply, produced, updates, latestPlan, _, err := a.runLoop(turnCtx, chatKey, sessID, msg.Channel, msg.ChatID, snapHistory, a.cfg.Model.MaxTurns, loopOptions{
 		persistLive:     false,
 		systemExtra:     a.formatParallelSnapshot(chatKey, turnID),
 		onDelta:         msg.OnDelta,
@@ -714,8 +774,12 @@ func (a *Agent) runLoop(
 	history []session.Message,
 	maxTurns int,
 	opts loopOptions,
-) (string, []session.Message, []string, *session.PlanState, error) {
-	ctx = tools.WithReplyTarget(ctx, channel, chatID)
+) (string, []session.Message, []string, *session.PlanState, bool, error) {
+	// Preserve an already-bound delivery target (e.g. weixin/feishu) across internal roles (task/subagent/cron).
+	existingTarget := tools.ReplyTargetFromContext(ctx)
+	if existingTarget.Channel == "" || channel == "weixin" || channel == "feishu" || channel == "webui" || channel == "cli" {
+		ctx = tools.WithReplyTarget(ctx, channel, chatID)
+	}
 	var produced []session.Message
 	var progMu sync.Mutex
 	var updates []string
@@ -777,7 +841,7 @@ func (a *Agent) runLoop(
 	microRatio := a.cfg.Model.MicroPruneRatio
 	a.mu.RUnlock()
 	if err != nil {
-		return "", nil, nil, nil, err
+		return "", nil, nil, nil, false, err
 	}
 	client := llm.NewClient(prov)
 	toolDefs := a.registry.DefinitionsExcept(opts.excludeTools...)
@@ -817,7 +881,7 @@ func (a *Agent) runLoop(
 		})
 		if err != nil {
 			uSnap, pSnap := snapshotProg()
-			return "", produced, uSnap, pSnap, err
+			return "", produced, uSnap, pSnap, false, err
 		}
 		if resp.Usage.PromptTokens > 0 {
 			a.store.SetLastPromptTokens(chatKey, resp.Usage.PromptTokens)
@@ -857,7 +921,7 @@ func (a *Agent) runLoop(
 		if opts.persistLive {
 			if err := a.store.AppendContextOnly(sessID, assistantMsg); err != nil {
 				uSnap, pSnap := snapshotProg()
-				return "", produced, uSnap, pSnap, err
+				return "", produced, uSnap, pSnap, false, err
 			}
 		}
 		a.store.TouchActivity(chatKey, assistantMsg.Timestamp)
@@ -867,12 +931,7 @@ func (a *Agent) runLoop(
 		if len(resp.ToolCalls) == 0 {
 			if opts.tryFinish != nil {
 				if extra := opts.tryFinish(); len(extra) > 0 {
-					steerMsg := session.Message{
-						Role:      "user",
-						Channel:   channel,
-						Content:   "[用户中途补充/纠偏]\n" + strings.Join(extra, "\n"),
-						Timestamp: time.Now(),
-					}
+					steerMsg := buildSteerMessage(channel, extra)
 					if opts.persistLive {
 						_ = a.store.AppendContextOnly(sessID, steerMsg)
 					}
@@ -886,7 +945,7 @@ func (a *Agent) runLoop(
 			AutoCompleteFinalStep(latestPlan)
 			progMu.Unlock()
 			uSnap, pSnap := snapshotProg()
-			return finalReply, produced, uSnap, pSnap, nil
+			return finalReply, produced, uSnap, pSnap, false, nil
 		}
 
 		// Execute tool calls in parallel
@@ -914,7 +973,7 @@ func (a *Agent) runLoop(
 		if opts.persistLive {
 			if err := a.store.AppendContextOnly(sessID, toolMsgs...); err != nil {
 				uSnap, pSnap := snapshotProg()
-				return "", produced, uSnap, pSnap, err
+				return "", produced, uSnap, pSnap, false, err
 			}
 		}
 		produced = append(produced, toolMsgs...)
@@ -959,12 +1018,7 @@ func (a *Agent) runLoop(
 
 		if opts.drainSteer != nil {
 			if extra := opts.drainSteer(); len(extra) > 0 {
-				steerMsg := session.Message{
-					Role:      "user",
-					Channel:   channel,
-					Content:   "[用户中途补充/纠偏]\n" + strings.Join(extra, "\n"),
-					Timestamp: time.Now(),
-				}
+				steerMsg := buildSteerMessage(channel, extra)
 				if opts.persistLive {
 					_ = a.store.AppendContextOnly(sessID, steerMsg)
 				}
@@ -976,7 +1030,7 @@ func (a *Agent) runLoop(
 
 	uSnap, pSnap := snapshotProg()
 	if ctx.Err() != nil {
-		return "", produced, uSnap, pSnap, ctx.Err()
+		return "", produced, uSnap, pSnap, false, ctx.Err()
 	}
 
 	viewHistory := history
@@ -1017,7 +1071,7 @@ func (a *Agent) runLoop(
 		}
 		a.store.TouchActivity(chatKey, finalMsg.Timestamp)
 		produced = append(produced, finalMsg)
-		return finalReply, produced, uSnap, pSnap, nil
+		return finalReply, produced, uSnap, pSnap, true, nil
 	}
 
 	var parts []string
@@ -1060,7 +1114,7 @@ func (a *Agent) runLoop(
 	}
 	a.store.TouchActivity(chatKey, finalMsg.Timestamp)
 	produced = append(produced, finalMsg)
-	return finalReply, produced, uSnap, pSnap, nil
+	return finalReply, produced, uSnap, pSnap, true, nil
 }
 
 func buildWireMessages(sysPrompt string, viewHistory []session.Message) []llm.WireMessage {
@@ -1118,6 +1172,7 @@ func buildWireContent(m session.Message, includeImages bool) any {
 	}
 	const maxImages = 4
 	const maxImageBytes = 8 * 1024 * 1024
+	const maxTotalImageBytes = 16 * 1024 * 1024
 	var parts []map[string]any
 	if strings.TrimSpace(m.Content) != "" {
 		parts = append(parts, map[string]any{
@@ -1126,6 +1181,7 @@ func buildWireContent(m session.Message, includeImages bool) any {
 		})
 	}
 	attached := 0
+	var totalBytes int64
 	for _, p := range m.ImagePaths {
 		if attached >= maxImages {
 			break
@@ -1138,10 +1194,14 @@ func buildWireContent(m session.Message, includeImages bool) any {
 		if err != nil || info.IsDir() || info.Size() == 0 || info.Size() > maxImageBytes {
 			continue
 		}
+		if totalBytes+info.Size() > maxTotalImageBytes {
+			continue
+		}
 		data, err := os.ReadFile(p)
 		if err != nil {
 			continue
 		}
+		totalBytes += info.Size()
 		dataURL := "data:" + mime + ";base64," + base64.StdEncoding.EncodeToString(data)
 		parts = append(parts, map[string]any{
 			"type":      "image_url",
@@ -1202,19 +1262,13 @@ func (a *Agent) currentSkills() []skills.Skill {
 
 func (a *Agent) buildSystemPrompt(channel string) string {
 	var sb strings.Builder
+	// Place stable content first so provider prefix prompt caching (e.g. DeepSeek) hits across turns.
 	if customPrompt := a.readAgentPrompt(); customPrompt != "" {
 		sb.WriteString(customPrompt)
 		sb.WriteString("\n\n")
 	} else {
 		sb.WriteString("你是用户的个人本地 AI 助手 pigo，运行在 Windows 本机上。\n\n")
 	}
-
-	sb.WriteString(fmt.Sprintf("当前时间: %s | OS: %s/%s | 工作目录: %s | 当前通道: %s\n\n",
-		time.Now().Format("2006-01-02 15:04:05 MST"),
-		runtime.GOOS, runtime.GOARCH,
-		a.cfg.Tools.Cwd,
-		channel,
-	))
 
 	hasMemMCP := a.mcpMgr != nil && a.mcpMgr.HasConnected("personal_memory")
 	if a.memLoader != nil {
@@ -1235,8 +1289,16 @@ func (a *Agent) buildSystemPrompt(channel string) string {
 2. 中等任务（2–3 步）：不强拆清单；若中途需继续执行，顺手用 1 句人话同步“查到什么、下一步干嘛”。
 3. 复杂任务（>=3 步，如排查修复验证、多文件改造、多工具联动）：调用 update_plan 拆 3–6 步，并与该步骤的工具调用在同一轮并行发出（不单独多占一轮）；每阶段完成时顺带更新打勾（done ☑️）并在 note 告知下一步。
 4. 提速原则：无依赖的读/查工具同轮并行调用；慢任务或多项任务用 task_start 派发后台并行。
-</execution_protocol>`)
+</execution_protocol>
+
+`)
 	}
+	sb.WriteString(fmt.Sprintf("当前时间: %s | OS: %s/%s | 工作目录: %s | 当前通道: %s",
+		time.Now().Format("2006-01-02 15:04 MST"),
+		runtime.GOOS, runtime.GOARCH,
+		a.cfg.Tools.Cwd,
+		channel,
+	))
 	return strings.TrimSpace(sb.String())
 }
 

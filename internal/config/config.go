@@ -26,6 +26,32 @@ type Config struct {
 	Channels   ChannelsConfig       `yaml:"channels"`
 	Cron       CronConfig           `yaml:"cron"`
 	WebUI      WebUIConfig          `yaml:"webui"`
+	Browser    BrowserConfig        `yaml:"browser,omitempty"`
+}
+
+type BrowserConfig struct {
+	Enabled        *bool  `yaml:"enabled,omitempty"`
+	ExecutablePath string `yaml:"executable_path,omitempty"`
+	CDPURL         string `yaml:"cdp_url,omitempty"`
+	ProfileDir     string `yaml:"profile_dir,omitempty"`
+	CacheDir       string `yaml:"cache_dir,omitempty"`
+	Headless       *bool  `yaml:"headless,omitempty"`
+	IdleTimeoutSec int    `yaml:"idle_timeout_sec,omitempty"`
+	Proxy          string `yaml:"proxy,omitempty"` // "direct" (default), "auto", "proxy", or explicit http://...
+}
+
+func (b BrowserConfig) IsEnabled() bool {
+	if b.Enabled == nil {
+		return true
+	}
+	return *b.Enabled
+}
+
+func (b BrowserConfig) IsHeadless() bool {
+	if b.Headless == nil {
+		return true
+	}
+	return *b.Headless
 }
 
 type WebUIConfig struct {
@@ -282,6 +308,12 @@ func DefaultConfig(homeDir string) *Config {
 		WebUI: WebUIConfig{
 			Addr: "127.0.0.1:18790",
 		},
+		Browser: BrowserConfig{
+			ProfileDir:     filepath.Join(homeDir, "browser-profile"),
+			CacheDir:       filepath.Join(homeDir, "cache", "browser"),
+			IdleTimeoutSec: 600,
+			Proxy:          "direct",
+		},
 	}
 }
 
@@ -368,6 +400,23 @@ func (c *Config) applyDefaults(homeDir string) {
 	c.Cron.StorePath = ExpandPath(c.Cron.StorePath)
 	if c.WebUI.Addr == "" {
 		c.WebUI.Addr = "127.0.0.1:18790"
+	}
+	if c.Browser.ExecutablePath != "" {
+		c.Browser.ExecutablePath = ExpandPath(c.Browser.ExecutablePath)
+	}
+	if c.Browser.ProfileDir == "" {
+		c.Browser.ProfileDir = filepath.Join(homeDir, "browser-profile")
+	}
+	c.Browser.ProfileDir = ExpandPath(c.Browser.ProfileDir)
+	if c.Browser.CacheDir == "" {
+		c.Browser.CacheDir = filepath.Join(homeDir, "cache", "browser")
+	}
+	c.Browser.CacheDir = ExpandPath(c.Browser.CacheDir)
+	if c.Browser.IdleTimeoutSec <= 0 {
+		c.Browser.IdleTimeoutSec = 600
+	}
+	if c.Browser.Proxy == "" {
+		c.Browser.Proxy = "direct"
 	}
 
 	for name, p := range c.Providers {

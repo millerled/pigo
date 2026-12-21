@@ -59,13 +59,16 @@ func (mt *managedTask) pushSteer(msg string) {
 	mt.steerMu.Unlock()
 }
 
-func (mt *managedTask) drainSteer() []string {
+func (mt *managedTask) drainSteer() []steerItem {
 	mt.steerMu.Lock()
 	defer mt.steerMu.Unlock()
 	if len(mt.steerInbox) == 0 {
 		return nil
 	}
-	out := append([]string(nil), mt.steerInbox...)
+	out := make([]steerItem, len(mt.steerInbox))
+	for i, s := range mt.steerInbox {
+		out[i] = steerItem{Text: s}
+	}
 	mt.steerInbox = nil
 	return out
 }
@@ -410,7 +413,7 @@ func (m *TaskManager) Start(ag *Agent, req StartTaskRequest) (TaskInfo, error) {
 		if strings.TrimSpace(req.SystemExtra) != "" {
 			sysExtra += "\n\n" + strings.TrimSpace(req.SystemExtra)
 		}
-		reply, _, _, _, err := ag.runLoop(taskCtx, sessID, sessID, "task", originChatID, history, maxTurns, loopOptions{
+		reply, _, _, _, hitMaxTurns, err := ag.runLoop(taskCtx, sessID, sessID, "task", originChatID, history, maxTurns, loopOptions{
 			persistLive:   true,
 			excludeTools:  excludeTools,
 			modelOverride: modelOverride,
@@ -535,6 +538,10 @@ func (m *TaskManager) Start(ag *Agent, req StartTaskRequest) (TaskInfo, error) {
 					cur.info.Status = "failed"
 					cur.info.Error = err.Error()
 					cur.info.Progress = "执行失败"
+				} else if hitMaxTurns {
+					cur.info.Status = "max_turns"
+					cur.info.Result = strings.TrimSpace(reply)
+					cur.info.Progress = "已达轮数上限（已汇总）"
 				} else {
 					cur.info.Status = "done"
 					AutoCompleteFinalStep(cur.info.Plan)
@@ -555,6 +562,15 @@ func (m *TaskManager) Start(ag *Agent, req StartTaskRequest) (TaskInfo, error) {
 			var labeled string
 			if finalInfo.Status == "failed" {
 				labeled = fmt.Sprintf("❌ 【后台失败 · %s】(#%s, 耗时 %s)\n%s", finalInfo.Title, finalInfo.ID, dur, finalInfo.Error)
+			} else if finalInfo.Status == "max_turns" {
+				res := finalInfo.Result
+				if res == "" {
+					res = "（已达轮数上限，无文本输出）"
+				}
+				if finalInfo.Plan != nil && !strings.Contains(res, "📋 ") {
+					res = FormatPlanTextNoNote(*finalInfo.Plan) + "\n\n" + res
+				}
+				labeled = fmt.Sprintf("⚠️ 【后台达上限 · %s】(#%s, 耗时 %s)\n%s", finalInfo.Title, finalInfo.ID, dur, res)
 			} else {
 				res := finalInfo.Result
 				if res == "" {

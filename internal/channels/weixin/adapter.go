@@ -269,7 +269,8 @@ func (a *Adapter) handleInbound(ctx context.Context, msg map[string]any) {
 	}
 
 	msgID := fmt.Sprintf("%v", msg["message_id"])
-	if msgID != "" && msgID != "<nil>" && a.isDuplicate("id:"+msgID) {
+	hasReliableID := msgID != "" && msgID != "<nil>"
+	if hasReliableID && a.isDuplicateTTL("id:"+senderID+":"+msgID, 5*time.Minute) {
 		return
 	}
 
@@ -285,9 +286,11 @@ func (a *Adapter) handleInbound(ctx context.Context, msg map[string]any) {
 
 	items, _ := msg["item_list"].([]any)
 	text := extractText(items)
-	if text != "" {
+	// Only fall back to short content dedup when the platform did not supply a message_id,
+	// and never swallow explicit stop/slash commands.
+	if !hasReliableID && !shouldBypassBurst(text) && text != "" {
 		sum := md5.Sum([]byte(text))
-		if a.isDuplicate("txt:" + senderID + ":" + hex.EncodeToString(sum[:])) {
+		if a.isDuplicateTTL("txt:"+senderID+":"+hex.EncodeToString(sum[:]), 15*time.Second) {
 			return
 		}
 	}
@@ -594,12 +597,12 @@ func (a *Adapter) isAllowed(senderID string) bool {
 		return true
 	}
 	if len(a.allowSet) == 0 {
-		return true
+		return false
 	}
 	return a.allowSet[senderID]
 }
 
-func (a *Adapter) isDuplicate(key string) bool {
+func (a *Adapter) isDuplicateTTL(key string, ttl time.Duration) bool {
 	now := time.Now()
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -611,7 +614,7 @@ func (a *Adapter) isDuplicate(key string) bool {
 	if _, ok := a.dedup[key]; ok {
 		return true
 	}
-	a.dedup[key] = now.Add(5 * time.Minute)
+	a.dedup[key] = now.Add(ttl)
 	return false
 }
 

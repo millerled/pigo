@@ -54,6 +54,10 @@ func (t *ReadFileTool) Execute(_ context.Context, raw json.RawMessage) (string, 
 		return "", err
 	}
 	full := absPath(t.Cwd, args.Path)
+	switch strings.ToLower(filepath.Ext(full)) {
+	case ".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp":
+		return "这是一张图片文件（" + full + "），请改用 inspect_image 工具直接识图，或用 send_media 发送给用户。", nil
+	}
 	if t.OnRead != nil {
 		t.OnRead(full)
 	}

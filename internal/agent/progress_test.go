@@ -274,8 +274,13 @@ func TestAntiBruteForceNudgeAndWeixinAutoComplete(t *testing.T) {
 			} `json:"messages"`
 		}
 		_ = json.Unmarshal(body, &req)
-		if len(req.Messages) > 0 && strings.HasSuffix(strings.TrimSpace(req.Messages[0].Content), "</execution_protocol>") {
-			sawExecProtoAtEnd.Store(true)
+		if len(req.Messages) > 0 {
+			sys := strings.TrimSpace(req.Messages[0].Content)
+			protoIdx := strings.Index(sys, "</execution_protocol>")
+			timeIdx := strings.Index(sys, "当前时间:")
+			if protoIdx > 0 && timeIdx > protoIdx {
+				sawExecProtoAtEnd.Store(true)
+			}
 		}
 		for _, m := range req.Messages {
 			if m.Role == "tool" {
@@ -383,7 +388,7 @@ func TestAntiBruteForceNudgeAndWeixinAutoComplete(t *testing.T) {
 		t.Fatalf("HandleMessage failed: %v", err)
 	}
 	if !sawExecProtoAtEnd.Load() {
-		t.Fatalf("expected <execution_protocol> at end of system prompt")
+		t.Fatalf("expected <execution_protocol> near end of system prompt before trailing dynamic timestamp")
 	}
 	if sawNudgeOnTurn2.Load() {
 		t.Fatalf("2-turn lookup must NOT trigger plan nudge early")

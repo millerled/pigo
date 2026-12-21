@@ -9,6 +9,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/millerled/pigo/internal/browser"
+	"github.com/millerled/pigo/internal/config"
 )
 
 func TestFileAndShellTools(t *testing.T) {
@@ -144,5 +147,27 @@ func TestNetworkProxyAndWebFetch(t *testing.T) {
 	shOut, err := sh.Execute(context.Background(), shArgs)
 	if err != nil || !strings.Contains(shOut, "ok") || !strings.Contains(shOut, "[proxy ") {
 		t.Fatalf("run_command use_proxy failed: err=%v out=%s", err, shOut)
+	}
+}
+
+func TestBrowserToolStatusAndValidation(t *testing.T) {
+	base := t.TempDir()
+	mgr := browser.NewManager(config.BrowserConfig{
+		ProfileDir: filepath.Join(base, "profile"),
+		CacheDir:   filepath.Join(base, "cache"),
+		Proxy:      "direct",
+	}, ResolveBrowserProxy)
+	defer func() { _ = mgr.Close() }()
+
+	bt := NewBrowserTool(mgr)
+	out, err := bt.Execute(context.Background(), json.RawMessage(`{"action":"status"}`))
+	if err != nil {
+		t.Fatalf("browser status failed: %v", err)
+	}
+	if !strings.Contains(out, `"mode": "idle"`) || !strings.Contains(out, `"running": false`) {
+		t.Fatalf("expected idle status without launching browser, got:\n%s", out)
+	}
+	if _, err := bt.Execute(context.Background(), json.RawMessage(`{"action":"bogus"}`)); err == nil {
+		t.Fatalf("expected error for unknown action")
 	}
 }
